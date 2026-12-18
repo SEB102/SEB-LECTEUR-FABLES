@@ -128,7 +128,7 @@ function makePlayer(root, title, vol0, pans){
     <div class="bar">
       <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
     </div>
-    <div class="bar"><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span class="reltxt pc">60 s</span></label></div>
+    <div class="bar"><label class="rl"><input class="rnd" type="checkbox"> Départ aléatoire</label><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span class="reltxt pc">60 s</span></label></div>
     <div class="info">Chargement…</div><div class="voices"></div>
     <div class="urn"><div class="uh"></div><ul></ul></div>`;
   const q = s => root.querySelector(s);
@@ -286,6 +286,18 @@ function makePlayer(root, title, vol0, pans){
       voice.norm.gain.value = 1;
       gainFor(i).then(apply);
     } else apply(g);
+    if(q('.rnd').checked){                       // départ aléatoire : on saute à un point tiré au hasard dans la fable
+      const a = voice.audio;
+      if(a.readyState < 1) await new Promise(r => { const f = () => r(); a.addEventListener('loadedmetadata', f, {once:true}); setTimeout(f, 3000); });
+      if(voice.epoch!==epoch) return;
+      if(isFinite(a.duration) && a.duration > 1){
+        const maxStart = Math.max(0, a.duration - Math.min(15, a.duration*0.2));   // jamais dans les dernières secondes
+        const t = Math.random()*maxStart;
+        try{ a.currentTime = t; }catch(e){}
+        const m = Math.floor(t/60), sec = String(Math.floor(t%60)).padStart(2,'0');
+        voice.name.textContent += `  [départ à ${m}:${sec}]`;
+      }
+    }
     voice.ready = true;
     if(playing) voice.audio.play().catch(e => { console.warn('play refusé', e); voice.name.textContent += '  [lecture refusée par le navigateur]'; });
     if(onStart) onStart();
