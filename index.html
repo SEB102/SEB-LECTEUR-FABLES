@@ -24,6 +24,8 @@
   .prog{height:6px;background:#333;border-radius:3px;overflow:hidden}
   .prog i{display:block;height:100%;width:0;background:#6cf}
   .info{color:#999;font-size:14px}
+  .rl{display:flex;align-items:center;gap:8px}
+  #reltxt{width:128px;text-align:left}
   .urn{margin-top:12px;border-top:1px solid #2c2c2c;padding-top:10px}
   .urn .uh{font-size:14px;color:#bbb;margin-bottom:6px}
   .urn ul{list-style:none;margin:0;padding:0;columns:2;column-gap:18px;font-size:13px}
@@ -38,6 +40,7 @@
   <button id="play" class="play" disabled>▶ Lecture</button>
   <button id="redraw" disabled>Nouveau tirage</button>
   <label>Niveau global <input id="gvol" type="range" min="0" max="4" step="0.01" value="1"> <span id="gpc" class="pc">0 dB</span></label>
+  <label class="rl"><input id="relon" type="checkbox"> Relance auto toutes les <input id="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span id="reltxt" class="pc">60 s</span></label>
   <button id="rec">● Enregistrer</button>
   <span id="rectime" class="info"></span>
   <select id="out" title="Sortie audio" hidden></select>
@@ -306,6 +309,11 @@ function makePlayer(root, title, vol0, pans){
       draw();
       return true;
     },
+    maxDuration: () => Promise.all(files.map(f => new Promise(res => {
+      const a = new Audio(), u = URL.createObjectURL(f);
+      const done = d => { URL.revokeObjectURL(u); res(isFinite(d) ? d : 0); };
+      a.preload = 'metadata'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); a.src = u;
+    }))).then(d => Math.max(0, ...d)),
     setPlaying, draw,
     get duck(){ return duck; }, get tap(){ return tap; }
   };
@@ -375,17 +383,38 @@ function stopRec(){
 recBtn.onclick = () => rec ? stopRec() : startRec();
 
 let on = false;
+// ---------- relance automatique : tous les n secondes de lecture, nouveau tirage des deux lecteurs ----------
+const relOn = document.getElementById('relon'), relSec = document.getElementById('relsec'), relTxt = document.getElementById('reltxt');
+let relElapsed = 0, relLast = performance.now();
+const relN = () => Math.max(1, +relSec.value);   // 0 est ramené à 1 s
+function relShow(){
+  relTxt.textContent = relOn.checked && on ? `${relSec.value} s (reste ${Math.max(0, Math.ceil(relN()-relElapsed))} s)` : `${relSec.value} s`;
+}
+function relReset(){ relElapsed = 0; relLast = performance.now(); relShow(); }
+relOn.onchange = relReset; relSec.oninput = relReset;
+setInterval(() => {
+  const now = performance.now(), dt = (now-relLast)/1000; relLast = now;
+  if(relOn.checked && on){
+    relElapsed += dt;
+    if(relElapsed >= relN()){ relElapsed = 0; Object.values(players).forEach(p => p.draw()); }
+  }
+  relShow();
+}, 250);
+
 const btn = document.getElementById('play'), again = document.getElementById('redraw');
 btn.onclick = () => {
   on = !on;
   btn.classList.toggle('on', on);
   btn.textContent = on ? '❚❚ Pause' : '▶ Lecture';
   Object.values(players).forEach(p => p.setPlaying(on));
+  relReset();
 };
-again.onclick = () => Object.values(players).forEach(p => p.draw());
+again.onclick = () => { Object.values(players).forEach(p => p.draw()); relReset(); };
 fetch('liste.json',{cache:'no-store'}).then(r=>r.json()).then(async l => {
   await Promise.all([players.A.loadNames(l.A||[]), players.B.loadNames(l.B||[])]);
   btn.disabled = again.disabled = false;
+  const mx = Math.ceil(Math.max(await players.A.maxDuration(), await players.B.maxDuration()));
+  if(mx > 0){ relSec.max = mx; relSec.value = Math.min(60, mx); relSec.disabled = false; relShow(); }
 }).catch(()=>{ document.querySelectorAll('.info').forEach(e=>e.textContent='liste.json introuvable : ouvrez la page via le serveur local.'); });
 }
 </script>
