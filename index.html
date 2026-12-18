@@ -364,13 +364,20 @@ function makePlayer(root, title, vol0, pans){
   // curseur à pas variable : de 0 à 1 s par pas de 0,1 s (positions 0 à 10), puis par pas de 5 s (5, 10, 15 s…)
   const secOf = i => i <= 10 ? i/10 : (i-10)*5;
   const fmt = x => (Number.isInteger(x) ? String(x) : x.toFixed(1)).replace('.', ',');
-  const relN = () => Math.max(0.1, secOf(+relSec.value));   // 0 est ramené à 0,1 s
+  let relVal = +relSec.value, relDrag = false;       // relVal : valeur confirmée (curseur relâché) ; le curseur lui-même n'est qu'un aperçu pendant le déplacement
+  const relN = () => Math.max(0.1, secOf(relVal));   // 0 est ramené à 0,1 s
   function relShow(){
     const n = secOf(+relSec.value);
-    relTxt.textContent = relOn.checked && playing ? `${fmt(n)} s (reste ${fmt(Math.max(0, Math.round((relN()-relElapsed)*10)/10))} s)` : `${fmt(n)} s`;
+    relTxt.textContent = relOn.checked && playing && !relDrag ? `${fmt(n)} s (reste ${fmt(Math.max(0, Math.round((relN()-relElapsed)*10)/10))} s)` : `${fmt(n)} s`;
   }
   function relReset(){ relElapsed = 0; relLast = performance.now(); relShow(); }
-  relOn.onchange = relReset; relSec.oninput = relReset;
+  relOn.onchange = () => { relVal = +relSec.value; relReset(); };
+  relSec.oninput = () => { relDrag = true; relShow(); };               // déplacement : aperçu seulement, rien n'est appliqué
+  relSec.onchange = () => {                                              // curseur relâché : la valeur est confirmée et déclenche un nouveau tirage
+    relDrag = false; relVal = +relSec.value;
+    if(relOn.checked && files.length) draw();                           // (draw remet aussi le compte à rebours à zéro)
+    relReset();
+  };
   setInterval(() => {
     const now = performance.now(), dt = (now-relLast)/1000; relLast = now;
     if(relOn.checked && playing && files.length){
@@ -409,7 +416,7 @@ function makePlayer(root, title, vol0, pans){
     },
     async initRelance(){   // le curseur va de 0 à la durée de la plus longue fable de CE lecteur
       const mx = Math.ceil(await maxDuration());
-      if(mx > 0){ relSec.max = 10 + Math.ceil(mx/5); relSec.value = Math.min(10 + 12, +relSec.max); relSec.disabled = false; relShow(); }   // 12 x 5 s = 60 s par défaut
+      if(mx > 0){ relSec.max = 10 + Math.ceil(mx/5); relSec.value = Math.min(10 + 12, +relSec.max); relVal = +relSec.value; relSec.disabled = false; relShow(); }   // 12 x 5 s = 60 s par défaut
     },
     setPlaying, draw, crossfade, resetRelance: relReset, isPlaying: () => playing, enable: () => { q('.pplay').disabled = false; },
     get duck(){ return duck; }, get tap(){ return tap; }
