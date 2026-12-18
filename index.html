@@ -375,7 +375,7 @@ function makePlayer(root, title, vol0, pans){
   relSec.oninput = () => { relDrag = true; relShow(); };               // déplacement : aperçu seulement, rien n'est appliqué
   relSec.onchange = () => {                                              // curseur relâché : la valeur est confirmée et déclenche un nouveau tirage
     relDrag = false; relVal = +relSec.value;
-    if(relOn.checked && files.length) draw();                           // (draw remet aussi le compte à rebours à zéro)
+    if(relOn.checked && files.length && !(playing && crossfade(Math.min(CROSSFADE_S, relN()/2)))) draw();   // en lecture : fondu enchaîné ; à l'arrêt (ou fondu déjà en cours) : tirage direct
     relReset();
   };
   setInterval(() => {
