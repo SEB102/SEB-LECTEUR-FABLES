@@ -20,6 +20,7 @@
   .voice{background:#242424;border-radius:10px;padding:10px 14px;margin:8px 0}
   .voice b{color:#9ad;font-weight:500}
   .vh{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .lrelaunch{padding:3px 10px;font-size:13px;border-radius:6px}
   .vh input{width:140px;vertical-align:middle}
   .pc{display:inline-block;width:46px;text-align:right;color:#999;font-size:13px}
   .name{margin:4px 0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -160,11 +161,12 @@ function makePlayer(root, title, vol0, pans){
   }
   for(let v=0; v<NV; v++){
     const el = document.createElement('div'); el.className='voice';
-    el.innerHTML = `<div class="vh"><b>Voix ${v+1}</b><label>Volume <input class="vv" type="range" min="0" max="1" step="0.01" value="1"> <span class="pc">100 %</span></label></div><div class="name">—</div><div class="prog"><i></i></div>`;
+    el.innerHTML = `<div class="vh"><b>Voix ${v+1}</b><button class="lrelaunch" title="Relancer cette piste (prioritaire sur la relance automatique)" disabled>↻ Relancer</button><label>Volume <input class="vv" type="range" min="0" max="1" step="0.01" value="1"> <span class="pc">100 %</span></label></div><div class="name">—</div><div class="prog"><i></i></div>`;
     q('.voices').appendChild(el);
     const lane = {fv:1, nameEl:el.querySelector('.name'), barEl:el.querySelector('.prog i'), decks:[]};
     const sl = el.querySelector('.vv'), pc = el.querySelector('.pc');
     sl.oninput = () => { lane.fv = +sl.value; pc.textContent = Math.round(100*lane.fv)+' %'; if(lane.fader) lane.fader.gain.value = lane.fv; };
+    lane.btn = el.querySelector('.lrelaunch'); lane.btn.onclick = () => relaunchLane(lane);
     lanes.push(lane);
   }
   lanes.forEach(L => { L.decks = [makeDeck(L, true), makeDeck(L, false)]; L.active = L.decks[0]; });
@@ -309,7 +311,7 @@ function makePlayer(root, title, vol0, pans){
   }
 
   function draw(){
-    xfading = false; relReset();
+    lanes.forEach(L => { L.busy = false; L.fadeId = (L.fadeId||0)+1; }); relReset();
     urn.clear();
     voices.forEach(v => { v.epoch++; v.fading = false; v.audio.pause(); v.idx=-1; v.ready=false; });
     init();
@@ -319,35 +321,52 @@ function makePlayer(root, title, vol0, pans){
 
   // relance en fondu enchaîné : sur chaque piste, la fable suivante démarre sur la 2e platine pendant que l'actuelle s'estompe (puissance constante)
   const CROSSFADE_S = 4;
-  let xfading = false;
-  function crossfade(dur){
-    if(xfading || !files.length || !playing) return false;
-    xfading = true;
-    urn.clear();
-    init();
-    const c = getCtx();
-    let pending = lanes.length;
-    const curve = (up) => Float32Array.from({length:64}, (_,k) => { const x = k/63*Math.PI/2; return up ? Math.sin(x) : Math.cos(x); });
-    lanes.forEach(L => {
-      const old = L.active, nw = L.decks.find(d => d!==old);
-      nw.xf.gain.cancelScheduledValues(0); nw.xf.gain.value = 0;
-      next(nw, () => {
-        const t = c.currentTime + 0.05;
-        nw.xf.gain.cancelScheduledValues(t); nw.xf.gain.setValueCurveAtTime(curve(true), t, dur);
-        old.xf.gain.cancelScheduledValues(t); old.xf.gain.setValueCurveAtTime(curve(false), t, dur);
-        old.fading = true;
-        const txt = nw.name.textContent, ttl = nw.name.title;
-        [old.name, nw.name] = [nw.name, old.name]; [old.bar, nw.bar] = [nw.bar, old.bar];   // l'affichage suit la nouvelle platine
-        nw.name.textContent = txt; nw.name.title = ttl; nw.bar.style.width = '0'; old.name.textContent = ''; old.bar.style.width = '0';
-        L.active = nw;
-        renderUrn();
-        setTimeout(() => {
-          if(old.fading){ old.epoch++; old.audio.pause(); old.idx = -1; old.ready = false; old.fading = false; renderUrn(); }
-          if(--pending===0) xfading = false;
-        }, dur*1000 + 150);
-      });
+  const fadeCurve = up => Float32Array.from({length:64}, (_,k) => { const x = k/63*Math.PI/2; return up ? Math.sin(x) : Math.cos(x); });   // puissance constante
+
+  // fondu enchaîné sur UNE piste : la fable suivante démarre sur la 2e platine pendant que l'actuelle s'estompe
+  // (si un fondu est déjà en cours sur cette piste, il est coupé net : la relance manuelle l'emporte)
+  function fadeLane(L, dur){
+    const c = getCtx(), cur = L.active;
+    L.decks.forEach(d => { if(d!==cur && (d.fading || d.idx>=0)){ d.epoch++; d.audio.pause(); d.idx=-1; d.ready=false; d.fading=false; } });
+    cur.xf.gain.cancelScheduledValues(0); cur.xf.gain.value = 1;
+    const nw = L.decks.find(d => d!==cur), id = L.fadeId = (L.fadeId||0) + 1;
+    L.busy = true;
+    nw.xf.gain.cancelScheduledValues(0); nw.xf.gain.value = 0;
+    next(nw, () => {
+      if(L.fadeId!==id) return;
+      const t = c.currentTime + 0.05;
+      nw.xf.gain.cancelScheduledValues(t); nw.xf.gain.setValueCurveAtTime(fadeCurve(true), t, dur);
+      cur.xf.gain.cancelScheduledValues(t); cur.xf.gain.setValueCurveAtTime(fadeCurve(false), t, dur);
+      cur.fading = true;
+      const txt = nw.name.textContent, ttl = nw.name.title;
+      [cur.name, nw.name] = [nw.name, cur.name]; [cur.bar, nw.bar] = [nw.bar, cur.bar];   // l'affichage suit la nouvelle platine
+      nw.name.textContent = txt; nw.name.title = ttl; nw.bar.style.width = '0'; cur.name.textContent = ''; cur.bar.style.width = '0';
+      L.active = nw;
+      renderUrn();
+      setTimeout(() => {
+        if(L.fadeId!==id) return;                       // remplacé entre-temps par une relance plus récente
+        cur.epoch++; cur.audio.pause(); cur.idx = -1; cur.ready = false; cur.fading = false; L.busy = false; renderUrn();
+      }, dur*1000 + 150);
     });
+  }
+
+  // relance automatique (toutes les pistes) : ignore les pistes déjà occupées par une relance manuelle
+  function crossfade(dur){
+    if(!files.length || !playing) return false;
+    const free = lanes.filter(L => !L.busy);
+    if(!free.length) return false;
+    if(free.length===lanes.length) urn.clear();
+    init();
+    free.forEach(L => fadeLane(L, dur));
     return true;
+  }
+
+  // relance manuelle d'une piste : prioritaire, jamais bloquée par la relance automatique
+  function relaunchLane(L){
+    if(!files.length) return;
+    init();
+    if(playing) fadeLane(L, CROSSFADE_S);
+    else next(L.active);                                 // à l'arrêt : simple nouveau tirage de la piste
   }
 
   function setPlaying(on){
@@ -418,7 +437,7 @@ function makePlayer(root, title, vol0, pans){
       const mx = Math.ceil(await maxDuration());
       if(mx > 0){ relSec.max = 10 + Math.ceil(mx/5); relSec.value = Math.min(10 + 12, +relSec.max); relVal = +relSec.value; relSec.disabled = false; relShow(); }   // 12 x 5 s = 60 s par défaut
     },
-    setPlaying, draw, crossfade, resetRelance: relReset, isPlaying: () => playing, enable: () => { q('.pplay').disabled = false; },
+    setPlaying, draw, crossfade, resetRelance: relReset, isPlaying: () => playing, enable: () => { q('.pplay').disabled = false; lanes.forEach(L => L.btn.disabled = false); },
     get duck(){ return duck; }, get tap(){ return tap; }
   };
 }
