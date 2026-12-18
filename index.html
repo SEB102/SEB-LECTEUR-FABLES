@@ -290,8 +290,8 @@ function makePlayer(root, title, vol0, pans){
 // plus d'ajout de fichiers : on empêche aussi le navigateur d'ouvrir un fichier déposé sur la page
 ['dragover','drop'].forEach(t => window.addEventListener(t, e => e.preventDefault()));
 
-const players = {A: makePlayer(document.getElementById('A'), 'Lecteur 1', 0.8, [-0.9, 0, 0.9]),
-                 B: makePlayer(document.getElementById('B'), 'Lecteur 2', 0.2, [0.3, 0, -0.3])};
+const players = {A: makePlayer(document.getElementById('A'), 'Paroles', 0.8, [-0.9, 0, 0.9]),
+                 B: makePlayer(document.getElementById('B'), 'Musique', 0.2, [0.3, 0, -0.3])};
 document.getElementById('gvol').oninput = e => {
   const g = +e.target.value;
   document.getElementById('gpc').textContent = g>0 ? (20*Math.log10(g)>=0?'+':'')+(20*Math.log10(g)).toFixed(0)+' dB' : '−∞';
@@ -299,7 +299,7 @@ document.getElementById('gvol').oninput = e => {
 };
 document.getElementById('gpc').style.width = '56px';
 
-// Priorité au lecteur 1 : quand il parle, le lecteur 2 baisse de 6 dB (attaque rapide, retour lent)
+// Priorité à Paroles : quand il parle, Musique baisse de 6 dB (attaque rapide, retour lent)
 const DUCK_DB = 6, DUCK_GATE_DB = -55;
 setInterval(() => {
   const A = players.A, B = players.B;

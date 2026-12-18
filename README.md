@@ -15,5 +15,5 @@ puis ouvrir http://localhost:8801 (un serveur est nécessaire : la page charge l
 ## Fichiers
 
 - `index.html` : toute l'application
-- `liste.json` : banques de sons (`A` = lecteur 1, `B` = lecteur 2)
+- `liste.json` : banques de sons (`A` = Paroles, `B` = Musique)
 - `*.mp3`, `*.m4a` : les fables
