@@ -128,7 +128,7 @@ function makePlayer(root, title, vol0, pans){
     <div class="bar">
       <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
     </div>
-    <div class="bar"><label class="rl"><input class="rnd" type="checkbox"> Départ aléatoire</label><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span class="reltxt pc">60 s</span></label></div>
+    <div class="bar"><label class="rl"><input class="rnd" type="checkbox"> Départ aléatoire</label><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="70" step="1" value="70" disabled> <span class="reltxt pc">60 s</span></label></div>
     <div class="info">Chargement…</div><div class="voices"></div>
     <div class="urn"><div class="uh"></div><ul></ul></div>`;
   const q = s => root.querySelector(s);
@@ -354,8 +354,14 @@ function makePlayer(root, title, vol0, pans){
   // ---------- relance automatique (propre à ce lecteur) : toutes les n secondes de lecture, nouvelle fable en fondu enchaîné ----------
   const relOn = q('.relon'), relSec = q('.relsec'), relTxt = q('.reltxt');
   let relElapsed = 0, relLast = performance.now();
-  const relN = () => Math.max(1, +relSec.value);   // 0 est ramené à 1 s
-  function relShow(){ relTxt.textContent = relOn.checked && playing ? `${relSec.value} s (reste ${Math.max(0, Math.ceil(relN()-relElapsed))} s)` : `${relSec.value} s`; }
+  // curseur à pas variable : de 0 à 1 s par pas de 0,1 s (positions 0 à 10), puis par pas de 5 s (5, 10, 15 s…)
+  const secOf = i => i <= 10 ? i/10 : (i-10)*5;
+  const fmt = x => (Number.isInteger(x) ? String(x) : x.toFixed(1)).replace('.', ',');
+  const relN = () => Math.max(0.1, secOf(+relSec.value));   // 0 est ramené à 0,1 s
+  function relShow(){
+    const n = secOf(+relSec.value);
+    relTxt.textContent = relOn.checked && playing ? `${fmt(n)} s (reste ${fmt(Math.max(0, Math.round((relN()-relElapsed)*10)/10))} s)` : `${fmt(n)} s`;
+  }
   function relReset(){ relElapsed = 0; relLast = performance.now(); relShow(); }
   relOn.onchange = relReset; relSec.oninput = relReset;
   setInterval(() => {
@@ -365,7 +371,7 @@ function makePlayer(root, title, vol0, pans){
       if(relElapsed >= relN()){ relElapsed = 0; crossfade(Math.min(CROSSFADE_S, relN()/2)); }
     }
     relShow();
-  }, 250);
+  }, 50);
 
   const maxDuration = () => Promise.all(files.map(f => new Promise(res => {
       const a = new Audio(), u = URL.createObjectURL(f);
@@ -394,7 +400,7 @@ function makePlayer(root, title, vol0, pans){
     },
     async initRelance(){   // le curseur va de 0 à la durée de la plus longue fable de CE lecteur
       const mx = Math.ceil(await maxDuration());
-      if(mx > 0){ relSec.max = mx; relSec.value = Math.min(60, mx); relSec.disabled = false; relShow(); }
+      if(mx > 0){ relSec.max = 10 + Math.ceil(mx/5); relSec.value = Math.min(10 + 12, +relSec.max); relSec.disabled = false; relShow(); }   // 12 x 5 s = 60 s par défaut
     },
     setPlaying, draw, crossfade, resetRelance: relReset,
     get duck(){ return duck; }, get tap(){ return tap; }
