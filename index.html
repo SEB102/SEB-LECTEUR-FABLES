@@ -25,7 +25,7 @@
   .prog i{display:block;height:100%;width:0;background:#6cf}
   .info{color:#999;font-size:14px}
   .rl{display:flex;align-items:center;gap:8px}
-  #reltxt{width:128px;text-align:left}
+  .reltxt{width:150px;text-align:left}
   .urn{margin-top:12px;border-top:1px solid #2c2c2c;padding-top:10px}
   .urn .uh{font-size:14px;color:#bbb;margin-bottom:6px}
   .urn ul{list-style:none;margin:0;padding:0;columns:2;column-gap:18px;font-size:13px}
@@ -40,7 +40,6 @@
   <button id="play" class="play" disabled>▶ Lecture</button>
   <button id="redraw" disabled>Nouveau tirage</button>
   <label>Niveau global <input id="gvol" type="range" min="0" max="4" step="0.01" value="1"> <span id="gpc" class="pc">0 dB</span></label>
-  <label class="rl"><input id="relon" type="checkbox"> Relance auto toutes les <input id="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span id="reltxt" class="pc">60 s</span></label>
   <button id="rec">● Enregistrer</button>
   <span id="rectime" class="info"></span>
   <select id="out" title="Sortie audio" hidden></select>
@@ -129,32 +128,41 @@ function makePlayer(root, title, vol0, pans){
     <div class="bar">
       <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
     </div>
+    <div class="bar"><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="60" step="1" value="60" disabled> <span class="reltxt pc">60 s</span></label></div>
     <div class="info">Chargement…</div><div class="voices"></div>
     <div class="urn"><div class="uh"></div><ul></ul></div>`;
   const q = s => root.querySelector(s);
   const urn = makeUrn(), gains = new Map(), voices = [];
   let files = [], playing = false, master = null, duck = null, tap = null, lim = null;
 
+  // 3 pistes ; chaque piste a 2 platines (decks) pour pouvoir enchaîner en fondu : la platine active joue, l'autre prépare la suite
+  const lanes = [];
+  function makeDeck(lane, visible){
+    const audio = new Audio(); audio.preload = 'auto';
+    const deck = {lane, audio, idx:-1, name: visible ? lane.nameEl : document.createElement('div'), bar: visible ? lane.barEl : document.createElement('i'), src:null, epoch:0, fading:false};
+    audio.addEventListener('ended', () => { if(!deck.fading) next(deck); });
+    audio.addEventListener('error', () => {   // fichier illisible : on le dit et on tire une autre fable
+      if(deck.idx<0 || deck.fading) return;
+      console.warn('lecture impossible', files[deck.idx] && files[deck.idx].name, audio.error);
+      deck.name.textContent = 'lecture impossible : ' + files[deck.idx].name;
+      setTimeout(() => next(deck), 1500);
+    });
+    audio.addEventListener('timeupdate', () => {
+      deck.bar.style.width = audio.duration ? (100*audio.currentTime/audio.duration)+'%' : '0';
+    });
+    voices.push(deck);
+    return deck;
+  }
   for(let v=0; v<NV; v++){
     const el = document.createElement('div'); el.className='voice';
     el.innerHTML = `<div class="vh"><b>Voix ${v+1}</b><label>Volume <input class="vv" type="range" min="0" max="1" step="0.01" value="1"> <span class="pc">100 %</span></label></div><div class="name">—</div><div class="prog"><i></i></div>`;
     q('.voices').appendChild(el);
-    const audio = new Audio(); audio.preload = 'auto';
-    const voice = {fv:1, audio, idx:-1, name:el.querySelector('.name'), bar:el.querySelector('.prog i'), src:null, epoch:0};
-    audio.addEventListener('ended', () => next(voice));
-    audio.addEventListener('error', () => {   // fichier illisible : on le dit et on tire une autre fable
-      if(voice.idx<0) return;
-      console.warn('lecture impossible', files[voice.idx] && files[voice.idx].name, audio.error);
-      voice.name.textContent = 'lecture impossible : ' + files[voice.idx].name;
-      setTimeout(() => next(voice), 1500);
-    });
-    audio.addEventListener('timeupdate', () => {
-      voice.bar.style.width = audio.duration ? (100*audio.currentTime/audio.duration)+'%' : '0';
-    });
+    const lane = {fv:1, nameEl:el.querySelector('.name'), barEl:el.querySelector('.prog i'), decks:[]};
     const sl = el.querySelector('.vv'), pc = el.querySelector('.pc');
-    sl.oninput = () => { voice.fv = +sl.value; pc.textContent = Math.round(100*voice.fv)+' %'; if(voice.fader) voice.fader.gain.value = voice.fv; };
-    voices.push(voice);
+    sl.oninput = () => { lane.fv = +sl.value; pc.textContent = Math.round(100*lane.fv)+' %'; if(lane.fader) lane.fader.gain.value = lane.fv; };
+    lanes.push(lane);
   }
+  lanes.forEach(L => { L.decks = [makeDeck(L, true), makeDeck(L, false)]; L.active = L.decks[0]; });
 
   function init(){
     if(master) return;
@@ -165,18 +173,23 @@ function makePlayer(root, title, vol0, pans){
     duck = c.createGain();                                   // réduction pilotée par l'autre lecteur (priorité)
     tap = c.createAnalyser(); tap.fftSize = 2048;           // niveau de ce lecteur, pour la priorité
     mix.connect(master); master.connect(lim); lim.connect(duck); duck.connect(bus); lim.connect(tap);
+    lanes.forEach((L,k) => {
+      L.fader = c.createGain(); L.fader.gain.value = L.fv;
+      L.pan = c.createStereoPanner(); L.pan.pan.value = pans[k];
+      L.fader.connect(L.pan); L.pan.connect(mix);
+    });
     voices.forEach(v => { v.node = c.createMediaElementSource(v.audio);
       v.norm = c.createGain();                       // égalisation par fable (loudness)
       v.norm.channelCount = 1; v.norm.channelCountMode = 'explicit';   // voix en mono, placée ensuite dans l'image stéréo
       v.an = c.createAnalyser(); v.an.fftSize = 4096;
-      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 150;   // les graves/souffles ne doivent pas piloter le niveau  // mesure du niveau court terme (avant le correcteur)
+      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 150;   // les graves/souffles ne doivent pas piloter le niveau
       v.dyn = c.createGain();                        // correcteur de niveau en temps réel (automix)
-      v.fader = c.createGain(); v.fader.gain.value = v.fv;
-      v.pan = c.createStereoPanner(); v.pan.pan.value = pans[voices.indexOf(v)];
-      v.node.connect(v.norm); v.comp = c.createDynamicsCompressor(); v.comp.threshold.value = -26; v.comp.knee.value = 10; v.comp.ratio.value = 3; v.comp.attack.value = 0.008; v.comp.release.value = 0.18;   // réduit les écarts mot à mot
-      v.trim = c.createGain(); v.trim.gain.value = Math.pow(10, COMP_TRIM_DB/20);                                     // compense le gain de rattrapage du compresseur
-      v.bal = c.createGain();                                                                                          // équilibrage rapide entre voix du même lecteur
-      v.norm.connect(v.comp); v.comp.connect(v.trim); v.trim.connect(hp); hp.connect(v.an); v.trim.connect(v.dyn); v.dyn.connect(v.bal); v.bal.connect(v.fader); v.fader.connect(v.pan); v.pan.connect(mix);
+      v.comp = c.createDynamicsCompressor(); v.comp.threshold.value = -26; v.comp.knee.value = 10; v.comp.ratio.value = 3; v.comp.attack.value = 0.008; v.comp.release.value = 0.18;   // réduit les écarts mot à mot
+      v.trim = c.createGain(); v.trim.gain.value = Math.pow(10, COMP_TRIM_DB/20);   // compense le gain de rattrapage du compresseur
+      v.bal = c.createGain();                        // équilibrage rapide entre voix du même lecteur
+      v.xf = c.createGain(); v.xf.gain.value = v.lane.active===v ? 1 : 0;   // fondu enchaîné entre les 2 platines
+      v.node.connect(v.norm); v.norm.connect(v.comp); v.comp.connect(v.trim); v.trim.connect(hp); hp.connect(v.an);
+      v.trim.connect(v.dyn); v.dyn.connect(v.bal); v.bal.connect(v.xf); v.xf.connect(v.lane.fader);
       v.buf = new Float32Array(v.an.fftSize); });
     setInterval(level, 50);
   }
@@ -233,7 +246,7 @@ function makePlayer(root, title, vol0, pans){
   function renderUrn(){
     if(!files.length) return;
     const left = new Set(urn.left()), now = new Map();
-    voices.forEach((v,k) => { if(v.idx>=0) now.set(v.idx, k+1); });
+    voices.forEach(v => { if(v.idx>=0) now.set(v.idx, lanes.indexOf(v.lane)+1); });
     q('.uh').textContent = `Urne : ${left.size} fable${left.size>1?'s':''} restante${left.size>1?'s':''} sur ${files.length} · tour ${urn.cycle}`;
     q('.urn ul').innerHTML = files.map((f,i) => {
       const name = f.name.replace(/\.[^.]+$/,'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -252,9 +265,9 @@ function makePlayer(root, title, vol0, pans){
     voice.name.textContent = files[i].name.replace(/\.[^.]+$/,'') + '  (analyse du volume…)';
   }
 
-  async function next(voice){
+  async function next(voice, onStart){
     const i = urn.draw(files.length, voices.map(v=>v.idx)), epoch = ++voice.epoch;
-    voice.ready = false; voice.ps = voice.gd = voice.fl = undefined; voice.bd = 0; if(voice.dyn) voice.dyn.gain.value = 1;
+    voice.ready = false; voice.fading = false; voice.ps = voice.gd = voice.fl = undefined; voice.bd = 0; if(voice.dyn) voice.dyn.gain.value = 1;
     load(voice, i);
     if(i<0) return;
     // la lecture ne dépend jamais de l'analyse : au-delà de 4 s, on démarre à gain neutre et le gain est corrigé à l'arrivée
@@ -275,20 +288,78 @@ function makePlayer(root, title, vol0, pans){
     } else apply(g);
     voice.ready = true;
     if(playing) voice.audio.play().catch(e => { console.warn('play refusé', e); voice.name.textContent += '  [lecture refusée par le navigateur]'; });
+    if(onStart) onStart();
   }
 
   function draw(){
+    xfading = false; relReset();
     urn.clear();
-    voices.forEach(v => { v.audio.pause(); v.idx=-1; v.ready=false; });
+    voices.forEach(v => { v.epoch++; v.fading = false; v.audio.pause(); v.idx=-1; v.ready=false; });
     init();
-    voices.forEach(next);
+    lanes.forEach(L => { L.decks.forEach(d => { d.xf.gain.cancelScheduledValues(0); d.xf.gain.value = d===L.active ? 1 : 0; }); });
+    lanes.forEach(L => next(L.active));
+  }
+
+  // relance en fondu enchaîné : sur chaque piste, la fable suivante démarre sur la 2e platine pendant que l'actuelle s'estompe (puissance constante)
+  const CROSSFADE_S = 4;
+  let xfading = false;
+  function crossfade(dur){
+    if(xfading || !files.length || !playing) return false;
+    xfading = true;
+    urn.clear();
+    init();
+    const c = getCtx();
+    let pending = lanes.length;
+    const curve = (up) => Float32Array.from({length:64}, (_,k) => { const x = k/63*Math.PI/2; return up ? Math.sin(x) : Math.cos(x); });
+    lanes.forEach(L => {
+      const old = L.active, nw = L.decks.find(d => d!==old);
+      nw.xf.gain.cancelScheduledValues(0); nw.xf.gain.value = 0;
+      next(nw, () => {
+        const t = c.currentTime + 0.05;
+        nw.xf.gain.cancelScheduledValues(t); nw.xf.gain.setValueCurveAtTime(curve(true), t, dur);
+        old.xf.gain.cancelScheduledValues(t); old.xf.gain.setValueCurveAtTime(curve(false), t, dur);
+        old.fading = true;
+        const txt = nw.name.textContent, ttl = nw.name.title;
+        [old.name, nw.name] = [nw.name, old.name]; [old.bar, nw.bar] = [nw.bar, old.bar];   // l'affichage suit la nouvelle platine
+        nw.name.textContent = txt; nw.name.title = ttl; nw.bar.style.width = '0'; old.name.textContent = ''; old.bar.style.width = '0';
+        L.active = nw;
+        renderUrn();
+        setTimeout(() => {
+          if(old.fading){ old.epoch++; old.audio.pause(); old.idx = -1; old.ready = false; old.fading = false; renderUrn(); }
+          if(--pending===0) xfading = false;
+        }, dur*1000 + 150);
+      });
+    });
+    return true;
   }
 
   function setPlaying(on){
-    playing = on;
+    playing = on; relReset();
     if(on){ init(); getCtx().resume(); voices.forEach(v => v.ready && v.audio.play().catch(()=>{})); }
     else voices.forEach(v => v.audio.pause());
   }
+
+  // ---------- relance automatique (propre à ce lecteur) : toutes les n secondes de lecture, nouvelle fable en fondu enchaîné ----------
+  const relOn = q('.relon'), relSec = q('.relsec'), relTxt = q('.reltxt');
+  let relElapsed = 0, relLast = performance.now();
+  const relN = () => Math.max(1, +relSec.value);   // 0 est ramené à 1 s
+  function relShow(){ relTxt.textContent = relOn.checked && playing ? `${relSec.value} s (reste ${Math.max(0, Math.ceil(relN()-relElapsed))} s)` : `${relSec.value} s`; }
+  function relReset(){ relElapsed = 0; relLast = performance.now(); relShow(); }
+  relOn.onchange = relReset; relSec.oninput = relReset;
+  setInterval(() => {
+    const now = performance.now(), dt = (now-relLast)/1000; relLast = now;
+    if(relOn.checked && playing && files.length){
+      relElapsed += dt;
+      if(relElapsed >= relN()){ relElapsed = 0; crossfade(Math.min(CROSSFADE_S, relN()/2)); }
+    }
+    relShow();
+  }, 250);
+
+  const maxDuration = () => Promise.all(files.map(f => new Promise(res => {
+      const a = new Audio(), u = URL.createObjectURL(f);
+      const done = d => { URL.revokeObjectURL(u); res(isFinite(d) ? d : 0); };
+      a.preload = 'metadata'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); a.src = u;
+    }))).then(d => Math.max(0, ...d));
 
   q('.vol').oninput = () => master && (master.gain.value = +q('.vol').value);
 
@@ -309,12 +380,11 @@ function makePlayer(root, title, vol0, pans){
       draw();
       return true;
     },
-    maxDuration: () => Promise.all(files.map(f => new Promise(res => {
-      const a = new Audio(), u = URL.createObjectURL(f);
-      const done = d => { URL.revokeObjectURL(u); res(isFinite(d) ? d : 0); };
-      a.preload = 'metadata'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); a.src = u;
-    }))).then(d => Math.max(0, ...d)),
-    setPlaying, draw,
+    async initRelance(){   // le curseur va de 0 à la durée de la plus longue fable de CE lecteur
+      const mx = Math.ceil(await maxDuration());
+      if(mx > 0){ relSec.max = mx; relSec.value = Math.min(60, mx); relSec.disabled = false; relShow(); }
+    },
+    setPlaying, draw, crossfade, resetRelance: relReset,
     get duck(){ return duck; }, get tap(){ return tap; }
   };
 }
@@ -383,38 +453,18 @@ function stopRec(){
 recBtn.onclick = () => rec ? stopRec() : startRec();
 
 let on = false;
-// ---------- relance automatique : tous les n secondes de lecture, nouveau tirage des deux lecteurs ----------
-const relOn = document.getElementById('relon'), relSec = document.getElementById('relsec'), relTxt = document.getElementById('reltxt');
-let relElapsed = 0, relLast = performance.now();
-const relN = () => Math.max(1, +relSec.value);   // 0 est ramené à 1 s
-function relShow(){
-  relTxt.textContent = relOn.checked && on ? `${relSec.value} s (reste ${Math.max(0, Math.ceil(relN()-relElapsed))} s)` : `${relSec.value} s`;
-}
-function relReset(){ relElapsed = 0; relLast = performance.now(); relShow(); }
-relOn.onchange = relReset; relSec.oninput = relReset;
-setInterval(() => {
-  const now = performance.now(), dt = (now-relLast)/1000; relLast = now;
-  if(relOn.checked && on){
-    relElapsed += dt;
-    if(relElapsed >= relN()){ relElapsed = 0; Object.values(players).forEach(p => p.draw()); }
-  }
-  relShow();
-}, 250);
-
 const btn = document.getElementById('play'), again = document.getElementById('redraw');
 btn.onclick = () => {
   on = !on;
   btn.classList.toggle('on', on);
   btn.textContent = on ? '❚❚ Pause' : '▶ Lecture';
   Object.values(players).forEach(p => p.setPlaying(on));
-  relReset();
 };
-again.onclick = () => { Object.values(players).forEach(p => p.draw()); relReset(); };
+again.onclick = () => Object.values(players).forEach(p => p.draw());
 fetch('liste.json',{cache:'no-store'}).then(r=>r.json()).then(async l => {
   await Promise.all([players.A.loadNames(l.A||[]), players.B.loadNames(l.B||[])]);
   btn.disabled = again.disabled = false;
-  const mx = Math.ceil(Math.max(await players.A.maxDuration(), await players.B.maxDuration()));
-  if(mx > 0){ relSec.max = mx; relSec.value = Math.min(60, mx); relSec.disabled = false; relShow(); }
+  await Promise.all(Object.values(players).map(p => p.initRelance()));
 }).catch(()=>{ document.querySelectorAll('.info').forEach(e=>e.textContent='liste.json introuvable : ouvrez la page via le serveur local.'); });
 }
 </script>
