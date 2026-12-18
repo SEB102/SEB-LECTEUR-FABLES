@@ -130,6 +130,7 @@ async function loudness(buf){
 function makePlayer(root, title, vol0, pans){
   root.innerHTML = `<h2>${title}</h2>
     <div class="bar">
+      <button class="pplay" disabled>▶ Lecture</button>
       <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
     </div>
     <div class="bar"><label class="rl"><input class="rnd" type="checkbox"> Départ aléatoire</label><label class="rl"><input class="relon" type="checkbox"> Relance auto toutes les <input class="relsec" type="range" min="0" max="70" step="1" value="70" disabled> <span class="reltxt pc">60 s</span></label></div>
@@ -351,6 +352,8 @@ function makePlayer(root, title, vol0, pans){
 
   function setPlaying(on){
     playing = on; relReset();
+    const pb = q('.pplay'); pb.classList.toggle('on', on); pb.textContent = on ? '❚❚ Pause' : '▶ Lecture';
+    refreshGlobal();
     if(on){ init(); getCtx().resume(); voices.forEach(v => v.ready && v.audio.play().catch(()=>{})); }
     else voices.forEach(v => v.audio.pause());
   }
@@ -383,6 +386,8 @@ function makePlayer(root, title, vol0, pans){
       a.preload = 'metadata'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); a.src = u;
     }))).then(d => Math.max(0, ...d));
 
+  q('.pplay').onclick = () => setPlaying(!playing);
+
   q('.vol').oninput = () => master && (master.gain.value = +q('.vol').value);
 
   return {
@@ -406,7 +411,7 @@ function makePlayer(root, title, vol0, pans){
       const mx = Math.ceil(await maxDuration());
       if(mx > 0){ relSec.max = 10 + Math.ceil(mx/5); relSec.value = Math.min(10 + 12, +relSec.max); relSec.disabled = false; relShow(); }   // 12 x 5 s = 60 s par défaut
     },
-    setPlaying, draw, crossfade, resetRelance: relReset,
+    setPlaying, draw, crossfade, resetRelance: relReset, isPlaying: () => playing, enable: () => { q('.pplay').disabled = false; },
     get duck(){ return duck; }, get tap(){ return tap; }
   };
 }
@@ -476,16 +481,18 @@ recBtn.onclick = () => rec ? stopRec() : startRec();
 
 let on = false;
 const btn = document.getElementById('play'), again = document.getElementById('redraw');
-btn.onclick = () => {
-  on = !on;
+// bouton général : lance les deux lecteurs, ou met en pause si au moins un joue ; chaque lecteur a aussi son propre bouton
+function refreshGlobal(){
+  on = Object.values(players).some(p => p.isPlaying());
   btn.classList.toggle('on', on);
   btn.textContent = on ? '❚❚ Pause' : '▶ Lecture';
-  Object.values(players).forEach(p => p.setPlaying(on));
-};
+}
+btn.onclick = () => { const target = !on; Object.values(players).forEach(p => p.setPlaying(target)); };
 again.onclick = () => Object.values(players).forEach(p => p.draw());
 fetch('liste.json',{cache:'no-store'}).then(r=>r.json()).then(async l => {
   await Promise.all([players.A.loadNames(l.A||[]), players.B.loadNames(l.B||[])]);
   btn.disabled = again.disabled = false;
+  Object.values(players).forEach(p => p.enable());
   await Promise.all(Object.values(players).map(p => p.initRelance()));
 }).catch(()=>{ document.querySelectorAll('.info').forEach(e=>e.textContent='liste.json introuvable : ouvrez la page via le serveur local.'); });
 }
