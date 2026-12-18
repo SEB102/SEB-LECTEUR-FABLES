@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SEB-LECTEUR FABLES</title>
+<style>
+  :root{color-scheme:dark}
+  body{font-family:-apple-system,system-ui,sans-serif;background:#161616;color:#eee;margin:0;padding:24px;max-width:760px;margin:auto}
+  h1{font-weight:600;font-size:22px;margin:0 0 6px}
+  h2{font-weight:600;font-size:17px;margin:0}
+  section{background:#1c1c1c;border-radius:14px;padding:16px 18px;margin:18px 0}
+  .bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}
+  button,select{background:#2a2a2a;color:#eee;border:1px solid #444;border-radius:8px;padding:9px 16px;font-size:15px;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default}
+  .play.on{background:#2e7d32;border-color:#43a047}
+  input[type=range]{width:200px}
+  .voice{background:#242424;border-radius:10px;padding:10px 14px;margin:8px 0}
+  .voice b{color:#9ad;font-weight:500}
+  .vh{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .vh input{width:140px;vertical-align:middle}
+  .pc{display:inline-block;width:46px;text-align:right;color:#999;font-size:13px}
+  .name{margin:4px 0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .prog{height:6px;background:#333;border-radius:3px;overflow:hidden}
+  .prog i{display:block;height:100%;width:0;background:#6cf}
+  .info{color:#999;font-size:14px}
+</style>
+</head>
+<body>
+<h1>SEB-LECTEUR FABLES</h1>
+<div class="bar">
+  <button id="play" class="play" disabled>▶ Lecture</button>
+  <button id="redraw" disabled>Nouveau tirage</button>
+  <label>Niveau global <input id="gvol" type="range" min="0" max="4" step="0.01" value="1"> <span id="gpc" class="pc">0 dB</span></label>
+  <button id="rec">● Enregistrer</button>
+  <span id="rectime" class="info"></span>
+  <select id="out" title="Sortie audio" hidden></select>
+</div>
+<section id="A"></section>
+<section id="B"></section>
+<script>
+const NV = 3;   // voix simultanées par lecteur
+
+// Urne : tirage aléatoire sans répétition, remise à zéro quand elle est vide (objet urn de Max)
+function makeUrn(){
+  let pool = [];
+  return {
+    clear(){ pool = []; },
+    draw(n, avoid){
+      if(!n) return -1;
+      if(!pool.length){
+        pool = Array.from({length:n},(_,i)=>i);
+        const free = pool.filter(i=>!(avoid||[]).includes(i));
+        if(free.length) pool = free;
+      }
+      return pool.splice(Math.floor(Math.random()*pool.length),1)[0];
+    }
+  };
+}
+
+if(typeof document === 'undefined'){ module.exports = {makeUrn}; }
+else {
+
+// ---------- audio partagé (un seul contexte, un mix indépendant par lecteur) ----------
+let ctx, bus, finalOut;
+function newLimiter(c, thr){ const l = c.createDynamicsCompressor(); l.threshold.value=thr; l.knee.value=3; l.ratio.value=12; l.attack.value=0.005; l.release.value=0.25; return l; }
+function getCtx(){
+  if(!ctx){
+    ctx = new (window.AudioContext||window.webkitAudioContext)();
+    // bus de sortie commun : niveau global -> limiteur final -> haut-parleurs
+    bus = ctx.createGain(); bus.gain.value = +document.getElementById('gvol').value;
+    const gl = newLimiter(ctx, -1); bus.connect(gl); gl.connect(ctx.destination); finalOut = gl;
+    if(ctx.setSinkId && navigator.mediaDevices.enumerateDevices) listOutputs();
+  }
+  return ctx;
+}
+async function listOutputs(){
+  try{
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audiooutput');
+    if(devs.length<2) return;
+    const o = document.getElementById('out');
+    o.innerHTML = devs.map(d=>`<option value="${d.deviceId}">${d.label||'Sortie '+d.deviceId.slice(0,6)}</option>`).join('');
+    o.hidden = false;
+  }catch(e){}
+}
+document.getElementById('out').onchange = e => ctx && ctx.setSinkId(e.target.value).catch(()=>{});
+
+// ---------- égalisation : loudness perçu (pondération type K + portes de silence, façon EBU R128) ----------
+const TARGET_LUFS = -20, MAX_GAIN_DB = 24, MIN_GAIN_DB = -30;
+let chain = Promise.resolve();
+const queue = fn => (chain = chain.then(fn, fn));   // analyses l'une après l'autre (mémoire)
+async function loudness(buf){
+  const off = new OfflineAudioContext(buf.numberOfChannels, buf.length, buf.sampleRate);
+  const src = off.createBufferSource(); src.buffer = buf;
+  const hp = off.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=60; hp.Q.value=0.5;
+  const sh = off.createBiquadFilter(); sh.type='highshelf'; sh.frequency.value=1700; sh.gain.value=4;
+  src.connect(hp); hp.connect(sh); sh.connect(off.destination); src.start();
+  const r = await off.startRendering();
+  const blk = Math.round(0.4*r.sampleRate), hop = Math.round(0.1*r.sampleRate), nch = r.numberOfChannels;
+  const ch = []; for(let c=0;c<nch;c++) ch.push(r.getChannelData(c));
+  const ms = [];
+  for(let st=0; st+blk<=r.length; st+=hop){
+    let sum = 0;
+    for(let c=0;c<nch;c++){ const d = ch[c]; let t = 0; for(let k=st;k<st+blk;k++) t += d[k]*d[k]; sum += t/blk; }
+    ms.push(sum/nch);
+  }
+  const abs = ms.filter(x => 10*Math.log10(x+1e-12) > -50);
+  if(!abs.length) return null;
+  const mean1 = abs.reduce((p,x)=>p+x,0)/abs.length;
+  const rel = abs.filter(x => 10*Math.log10(x+1e-12) > 10*Math.log10(mean1)-10);
+  return 10*Math.log10(rel.reduce((p,x)=>p+x,0)/rel.length);
+}
+
+// ---------- un lecteur : 3 voix, urne propre, mix propre ----------
+function makePlayer(root, title, vol0, pans){
+  root.innerHTML = `<h2>${title}</h2>
+    <div class="bar">
+      <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
+    </div>
+    <div class="info">Chargement…</div><div class="voices"></div>`;
+  const q = s => root.querySelector(s);
+  const urn = makeUrn(), gains = new Map(), voices = [];
+  let files = [], playing = false, master = null, duck = null, tap = null, lim = null;
+
+  for(let v=0; v<NV; v++){
+    const el = document.createElement('div'); el.className='voice';
+    el.innerHTML = `<div class="vh"><b>Voix ${v+1}</b><label>Volume <input class="vv" type="range" min="0" max="1" step="0.01" value="1"> <span class="pc">100 %</span></label></div><div class="name">—</div><div class="prog"><i></i></div>`;
+    q('.voices').appendChild(el);
+    const audio = new Audio(); audio.preload = 'auto';
+    const voice = {fv:1, audio, idx:-1, name:el.querySelector('.name'), bar:el.querySelector('.prog i'), src:null, epoch:0};
+    audio.addEventListener('ended', () => next(voice));
+    audio.addEventListener('error', () => {   // fichier illisible : on le dit et on tire une autre fable
+      if(voice.idx<0) return;
+      console.warn('lecture impossible', files[voice.idx] && files[voice.idx].name, audio.error);
+      voice.name.textContent = 'lecture impossible : ' + files[voice.idx].name;
+      setTimeout(() => next(voice), 1500);
+    });
+    audio.addEventListener('timeupdate', () => {
+      voice.bar.style.width = audio.duration ? (100*audio.currentTime/audio.duration)+'%' : '0';
+    });
+    const sl = el.querySelector('.vv'), pc = el.querySelector('.pc');
+    sl.oninput = () => { voice.fv = +sl.value; pc.textContent = Math.round(100*voice.fv)+' %'; if(voice.fader) voice.fader.gain.value = voice.fv; };
+    voices.push(voice);
+  }
+
+  function init(){
+    if(master) return;
+    const c = getCtx();
+    const mix = c.createGain(); mix.gain.value = 1/Math.sqrt(NV);   // autogain du mixdown
+    master = c.createGain(); master.gain.value = +q('.vol').value;
+    lim = newLimiter(c, -2);
+    duck = c.createGain();                                   // réduction pilotée par l'autre lecteur (priorité)
+    tap = c.createAnalyser(); tap.fftSize = 2048;           // niveau de ce lecteur, pour la priorité
+    mix.connect(master); master.connect(lim); lim.connect(duck); duck.connect(bus); lim.connect(tap);
+    voices.forEach(v => { v.node = c.createMediaElementSource(v.audio);
+      v.norm = c.createGain();                       // égalisation par fable (loudness)
+      v.norm.channelCount = 1; v.norm.channelCountMode = 'explicit';   // voix en mono, placée ensuite dans l'image stéréo
+      v.an = c.createAnalyser(); v.an.fftSize = 4096;
+      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 150;   // les graves/souffles ne doivent pas piloter le niveau  // mesure du niveau court terme (avant le correcteur)
+      v.dyn = c.createGain();                        // correcteur de niveau en temps réel (automix)
+      v.fader = c.createGain(); v.fader.gain.value = v.fv;
+      v.pan = c.createStereoPanner(); v.pan.pan.value = pans[voices.indexOf(v)];
+      v.node.connect(v.norm); v.comp = c.createDynamicsCompressor(); v.comp.threshold.value = -26; v.comp.knee.value = 10; v.comp.ratio.value = 3; v.comp.attack.value = 0.008; v.comp.release.value = 0.18;   // réduit les écarts mot à mot
+      v.trim = c.createGain(); v.trim.gain.value = Math.pow(10, COMP_TRIM_DB/20);                                     // compense le gain de rattrapage du compresseur
+      v.bal = c.createGain();                                                                                          // équilibrage rapide entre voix du même lecteur
+      v.norm.connect(v.comp); v.comp.connect(v.trim); v.trim.connect(hp); hp.connect(v.an); v.trim.connect(v.dyn); v.dyn.connect(v.bal); v.bal.connect(v.fader); v.fader.connect(v.pan); v.pan.connect(mix);
+      v.buf = new Float32Array(v.an.fftSize); });
+    setInterval(level, 50);
+  }
+
+  // Automix : chaque voix est ramenée en continu au même niveau court terme (~1 s).
+  // Pauses ignorées (porte), montée lente (3 dB/s), descente rapide (20 dB/s), plage ±12 dB.
+  const COMP_TRIM_DB = -8, BAL_STRENGTH = 0.7, BAL_RANGE_DB = 6, ACTIVE_MS = 400, FAST = 0.3;
+  const TARGET_DB = -22, GATE_DB = -50, RANGE_DB = 6, DEADBAND_DB = 1.5, STEP_DB = 0.1, SMOOTH = 0.0167;
+  function level(){
+    if(!playing) return;
+    for(const v of voices){
+      if(!v.ready || v.audio.paused || !v.an) continue;
+      v.an.getFloatTimeDomainData(v.buf);
+      let p = 0; for(let k=0;k<v.buf.length;k++) p += v.buf[k]*v.buf[k]; p /= v.buf.length;
+      const inDb = 10*Math.log10(p+1e-12);
+      if(inDb < GATE_DB) continue;                                  // silence : on garde le gain
+      v.ps = v.ps===undefined ? p : v.ps*(1-SMOOTH) + p*SMOOTH;
+      v.fl = v.fl===undefined ? p : v.fl*(1-FAST) + p*FAST; v.act = performance.now();
+      v.lv = 10*Math.log10(v.ps);
+      const want = Math.max(-RANGE_DB, Math.min(RANGE_DB, TARGET_DB - v.lv));
+      if(v.gd===undefined) v.gd = 0;                                  // départ neutre, pas de saut au début d'une fable
+      else if(Math.abs(want - v.gd) > DEADBAND_DB) v.gd += Math.max(-STEP_DB, Math.min(STEP_DB, want - v.gd));   // lent et symétrique (2 dB/s)
+      v.dyn.gain.setTargetAtTime(Math.pow(10, v.gd/20), getCtx().currentTime, 0.03);
+    }
+    // équilibrage rapide : une voix nettement plus forte que les autres voix actives est ramenée vers leur moyenne
+    const act = voices.filter(v => v.ready && v.fl!==undefined && performance.now()-v.act < ACTIVE_MS && !v.audio.paused);
+    const lvl = v => 10*Math.log10(v.fl+1e-12) + (v.gd||0);
+    const mean = act.length>1 ? act.reduce((p,v)=>p+lvl(v),0)/act.length : 0;
+    for(const v of voices){
+      if(!v.bal) continue;
+      const want = act.includes(v) && act.length>1 ? Math.max(-BAL_RANGE_DB, Math.min(BAL_RANGE_DB, BAL_STRENGTH*(mean - lvl(v)))) : 0;
+      v.bd = (v.bd||0) + (want - (v.bd||0)) * (act.includes(v) ? 0.35 : 0.08);
+      v.bal.gain.setTargetAtTime(Math.pow(10, v.bd/20), getCtx().currentTime, 0.05);
+    }
+  }
+  async function gainFor(i){
+    if(gains.has(i)) return gains.get(i);
+    let db = 0;
+    try{
+      init();
+      const buf = await queue(async () => {
+        // décodage à 8 kHz : la parole tient dans 4 kHz, et la mémoire reste faible (un mp3 de 14 min = ~50 Mo au lieu de ~300 Mo)
+        const dec = new OfflineAudioContext(2, 8000, 8000);
+        return dec.decodeAudioData(await files[i].arrayBuffer());
+      });
+      const l = await queue(() => loudness(buf));
+      if(l!==null) db = Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_LUFS - l));
+    }catch(e){ console.warn('égalisation impossible', files[i].name, e); }
+    gains.set(i, Math.pow(10, db/20));
+    return gains.get(i);
+  }
+
+  function load(voice, i){
+    if(voice.src) URL.revokeObjectURL(voice.src);
+    voice.idx = i;
+    if(i<0){ voice.audio.removeAttribute('src'); voice.name.textContent='—'; voice.bar.style.width='0'; voice.src=null; return; }
+    voice.src = URL.createObjectURL(files[i]);
+    voice.audio.src = voice.src;
+    voice.name.textContent = files[i].name.replace(/\.[^.]+$/,'') + '  (analyse du volume…)';
+  }
+
+  async function next(voice){
+    const i = urn.draw(files.length, voices.map(v=>v.idx)), epoch = ++voice.epoch;
+    voice.ready = false; voice.ps = voice.gd = voice.fl = undefined; voice.bd = 0; if(voice.dyn) voice.dyn.gain.value = 1;
+    load(voice, i);
+    if(i<0) return;
+    // la lecture ne dépend jamais de l'analyse : au-delà de 4 s, on démarre à gain neutre et le gain est corrigé à l'arrivée
+    const late = Symbol();
+    let g = await Promise.race([gainFor(i), new Promise(r => setTimeout(() => r(late), 4000))]);
+    if(voice.epoch!==epoch) return;
+    const apply = gain => {
+      if(voice.epoch!==epoch) return;
+      const db = 20*Math.log10(gain);
+      voice.norm.gain.value = gain;
+      voice.name.title = 'gain appliqué : '+db.toFixed(1)+' dB';
+      voice.name.textContent = files[i].name.replace(/\.[^.]+$/,'') + '  ('+(db>=0?'+':'')+db.toFixed(1)+' dB)';
+    };
+    if(g===late){
+      voice.name.textContent = files[i].name.replace(/\.[^.]+$/,'') + '  (volume non analysé)';
+      voice.norm.gain.value = 1;
+      gainFor(i).then(apply);
+    } else apply(g);
+    voice.ready = true;
+    if(playing) voice.audio.play().catch(e => { console.warn('play refusé', e); voice.name.textContent += '  [lecture refusée par le navigateur]'; });
+  }
+
+  function draw(){
+    urn.clear();
+    voices.forEach(v => { v.audio.pause(); v.idx=-1; v.ready=false; });
+    init();
+    voices.forEach(next);
+  }
+
+  function setPlaying(on){
+    playing = on;
+    if(on){ init(); getCtx().resume(); voices.forEach(v => v.ready && v.audio.play().catch(()=>{})); }
+    else voices.forEach(v => v.audio.pause());
+  }
+
+  q('.vol').oninput = () => master && (master.gain.value = +q('.vol').value);
+
+  return {
+    async loadNames(names){
+      const fs = [];
+      for(const n of names){
+        try{
+          const r = await fetch(encodeURIComponent(n)); if(!r.ok) continue;
+          const ext = n.split('.').pop().toLowerCase();
+          const type = {mp3:'audio/mpeg', m4a:'audio/mp4', wav:'audio/wav', aif:'audio/aiff', ogg:'audio/ogg', flac:'audio/flac'}[ext] || r.headers.get('content-type') || '';
+          fs.push(new File([await r.blob()], n, {type}));
+        }catch(e){}
+      }
+      if(!fs.length){ q('.info').textContent = 'Aucun fichier audio chargé.'; return; }
+      files = fs;
+      q('.info').textContent = fs.length+' fable'+(fs.length>1?'s':'');
+      draw();
+      return true;
+    },
+    setPlaying, draw,
+    get duck(){ return duck; }, get tap(){ return tap; }
+  };
+}
+
+// plus d'ajout de fichiers : on empêche aussi le navigateur d'ouvrir un fichier déposé sur la page
+['dragover','drop'].forEach(t => window.addEventListener(t, e => e.preventDefault()));
+
+const players = {A: makePlayer(document.getElementById('A'), 'Lecteur 1', 0.8, [-0.9, 0, 0.9]),
+                 B: makePlayer(document.getElementById('B'), 'Lecteur 2', 0.2, [0.3, 0, -0.3])};
+document.getElementById('gvol').oninput = e => {
+  const g = +e.target.value;
+  document.getElementById('gpc').textContent = g>0 ? (20*Math.log10(g)>=0?'+':'')+(20*Math.log10(g)).toFixed(0)+' dB' : '−∞';
+  if(bus) bus.gain.value = g;
+};
+document.getElementById('gpc').style.width = '56px';
+
+// Priorité au lecteur 1 : quand il parle, le lecteur 2 baisse de 6 dB (attaque rapide, retour lent)
+const DUCK_DB = 6, DUCK_GATE_DB = -55;
+setInterval(() => {
+  const A = players.A, B = players.B;
+  if(!on || !A.tap || !B.duck) return;
+  const buf = new Float32Array(A.tap.fftSize); A.tap.getFloatTimeDomainData(buf);
+  let p = 0; for(const x of buf) p += x*x; p /= buf.length;
+  const talking = 10*Math.log10(p+1e-12) > DUCK_GATE_DB;
+  B.duck.gain.setTargetAtTime(talking ? Math.pow(10,-DUCK_DB/20) : 1, ctx.currentTime, talking ? 0.08 : 0.6);
+}, 50);
+
+// ---------- enregistrement : le mix final (après niveau global et limiteur) -> FABLE.wav ----------
+const recBtn = document.getElementById('rec'), recTime = document.getElementById('rectime');
+let rec = null;
+async function startRec(){
+  const c = getCtx(); await c.resume();
+  if(!c.__recReady){
+    const code = `class R extends AudioWorkletProcessor{process(i){const x=i[0];if(x&&x.length){this.port.postMessage(x.length>1?[x[0].slice(),x[1].slice()]:[x[0].slice(),x[0].slice()])}return true}}registerProcessor('rec-proc',R)`;
+    const url = URL.createObjectURL(new Blob([code],{type:'application/javascript'}));
+    await c.audioWorklet.addModule(url); URL.revokeObjectURL(url); c.__recReady = true;
+  }
+  const node = new AudioWorkletNode(c, 'rec-proc', {numberOfInputs:1, numberOfOutputs:1, channelCount:2, channelCountMode:'explicit'});
+  const mute = c.createGain(); mute.gain.value = 0;
+  const cur = rec = {node, mute, L:[], R:[], n:0, sr:c.sampleRate, t0:performance.now()};
+  node.port.onmessage = e => {
+    const to16 = f => { const o = new Int16Array(f.length); for(let k=0;k<f.length;k++){ const v = Math.max(-1,Math.min(1,f[k])); o[k] = v<0 ? v*32768 : v*32767; } return o; };
+    cur.L.push(to16(e.data[0])); cur.R.push(to16(e.data[1])); cur.n += e.data[0].length;
+  };
+  finalOut.connect(node); node.connect(mute); mute.connect(c.destination);
+  recBtn.textContent = '■ Arrêter l’enregistrement'; recBtn.classList.add('on');
+  rec.timer = setInterval(() => { recTime.textContent = Math.floor((performance.now()-rec.t0)/1000)+' s'; }, 250);
+}
+function stopRec(){
+  const r = rec; rec = null;
+  clearInterval(r.timer); recTime.textContent = '';
+  finalOut.disconnect(r.node); r.node.disconnect(); r.mute.disconnect();
+  recBtn.textContent = '● Enregistrer'; recBtn.classList.remove('on');
+  if(!r.n) return;
+  const ab = new ArrayBuffer(44 + r.n*4), v = new DataView(ab);
+  const w = (o,t) => [...t].forEach((ch,k) => v.setUint8(o+k, ch.charCodeAt(0)));
+  w(0,'RIFF'); v.setUint32(4,36+r.n*4,true); w(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,2,true);
+  v.setUint32(24,r.sr,true); v.setUint32(28,r.sr*4,true); v.setUint16(32,4,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,r.n*4,true);
+  let o = 44;
+  r.L.forEach((l,bi) => { const rr = r.R[bi]; for(let k=0;k<l.length;k++){ v.setInt16(o,l[k],true); v.setInt16(o+2,rr[k],true); o += 4; } });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ab],{type:'audio/wav'})); a.download = 'FABLE.wav';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+recBtn.onclick = () => rec ? stopRec() : startRec();
+
+let on = false;
+const btn = document.getElementById('play'), again = document.getElementById('redraw');
+btn.onclick = () => {
+  on = !on;
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? '❚❚ Pause' : '▶ Lecture';
+  Object.values(players).forEach(p => p.setPlaying(on));
+};
+again.onclick = () => Object.values(players).forEach(p => p.draw());
+fetch('liste.json',{cache:'no-store'}).then(r=>r.json()).then(async l => {
+  await Promise.all([players.A.loadNames(l.A||[]), players.B.loadNames(l.B||[])]);
+  btn.disabled = again.disabled = false;
+}).catch(()=>{ document.querySelectorAll('.info').forEach(e=>e.textContent='liste.json introuvable : ouvrez la page via le serveur local.'); });
+}
+</script>
+</body>
+</html>
