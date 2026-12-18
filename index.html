@@ -24,6 +24,12 @@
   .prog{height:6px;background:#333;border-radius:3px;overflow:hidden}
   .prog i{display:block;height:100%;width:0;background:#6cf}
   .info{color:#999;font-size:14px}
+  .urn{margin-top:12px;border-top:1px solid #2c2c2c;padding-top:10px}
+  .urn .uh{font-size:14px;color:#bbb;margin-bottom:6px}
+  .urn ul{list-style:none;margin:0;padding:0;columns:2;column-gap:18px;font-size:13px}
+  .urn li{padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .urn li.in{color:#eee} .urn li.out{color:#666;text-decoration:line-through} .urn li.now{color:#6cf}
+  @media (max-width:560px){.urn ul{columns:1}}
 </style>
 </head>
 <body>
@@ -43,12 +49,15 @@ const NV = 3;   // voix simultanées par lecteur
 
 // Urne : tirage aléatoire sans répétition, remise à zéro quand elle est vide (objet urn de Max)
 function makeUrn(){
-  let pool = [];
+  let pool = [], cycle = 0;
   return {
-    clear(){ pool = []; },
+    clear(){ pool = []; cycle = 0; },
+    left(){ return pool.slice(); },
+    get cycle(){ return cycle; },
     draw(n, avoid){
       if(!n) return -1;
       if(!pool.length){
+        cycle++;
         pool = Array.from({length:n},(_,i)=>i);
         const free = pool.filter(i=>!(avoid||[]).includes(i));
         if(free.length) pool = free;
@@ -117,7 +126,8 @@ function makePlayer(root, title, vol0, pans){
     <div class="bar">
       <label>Volume <input class="vol" type="range" min="0" max="1" step="0.01" value="${vol0}"></label>
     </div>
-    <div class="info">Chargement…</div><div class="voices"></div>`;
+    <div class="info">Chargement…</div><div class="voices"></div>
+    <div class="urn"><div class="uh"></div><ul></ul></div>`;
   const q = s => root.querySelector(s);
   const urn = makeUrn(), gains = new Map(), voices = [];
   let files = [], playing = false, master = null, duck = null, tap = null, lim = null;
@@ -216,9 +226,23 @@ function makePlayer(root, title, vol0, pans){
     return gains.get(i);
   }
 
+  // affichage de l'urne : à tirer / en lecture / déjà tiré dans ce tour
+  function renderUrn(){
+    if(!files.length) return;
+    const left = new Set(urn.left()), now = new Map();
+    voices.forEach((v,k) => { if(v.idx>=0) now.set(v.idx, k+1); });
+    q('.uh').textContent = `Urne : ${left.size} fable${left.size>1?'s':''} restante${left.size>1?'s':''} sur ${files.length} · tour ${urn.cycle}`;
+    q('.urn ul').innerHTML = files.map((f,i) => {
+      const name = f.name.replace(/\.[^.]+$/,'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+      if(now.has(i)) return `<li class="now">▶ voix ${now.get(i)} · ${name}</li>`;
+      return left.has(i) ? `<li class="in">○ ${name}</li>` : `<li class="out">✓ ${name}</li>`;
+    }).join('');
+  }
+
   function load(voice, i){
     if(voice.src) URL.revokeObjectURL(voice.src);
     voice.idx = i;
+    renderUrn();
     if(i<0){ voice.audio.removeAttribute('src'); voice.name.textContent='—'; voice.bar.style.width='0'; voice.src=null; return; }
     voice.src = URL.createObjectURL(files[i]);
     voice.audio.src = voice.src;
